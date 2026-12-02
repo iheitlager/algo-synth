@@ -8339,3 +8339,55 @@ fn a_push_turns_relative_encoders_and_its_touch_is_silent() {
     e.midi_in_from(0, 0xB0, 71, 64);
     assert!((e.param_value(1, Param::Resonance) - 64.0 / 127.0).abs() < 1.0e-6);
 }
+
+/// #795: Live's clock and transport, from its input only. Start plays, a
+/// second Start pauses, Stop rewinds; the pulses set the tempo; a Push's
+/// pulses on another input do nothing.
+#[test]
+fn live_masters_the_transport_and_the_tempo() {
+    let mut e = Engine::new(48_000.0);
+    let names = b"Ableton Push User Port\nIAC Driver Bus 1";
+    e.midi_names_buffer(names.len())
+        .unwrap()
+        .copy_from_slice(names);
+    e.midi_names_set();
+    // Auto finds the IAC bus, input 1.
+    e.midi_in_from(1, 0xFA, 0, 0);
+    assert!(e.clock().playing(), "Start plays");
+    e.midi_in_from(1, 0xFA, 0, 0);
+    assert!(!e.clock().playing(), "a second Start pauses");
+    e.midi_in_from(1, 0xFB, 0, 0);
+    assert!(e.clock().playing(), "Continue plays on");
+    e.render(128);
+    e.midi_in_from(1, 0xFC, 0, 0);
+    assert!(!e.clock().playing());
+    assert_eq!(e.clock().position(), 0, "Stop goes back to the top");
+    // Pulses at 100 BPM from input 1 set it; the Push's, doubling them, would not.
+    let gap = 48_000.0 * 60.0 / 100.0 / 24.0;
+    let mut due = 0.0_f64;
+    let mut rendered = 0.0_f64;
+    for _ in 0..4000 {
+        e.render(128);
+        rendered += 128.0;
+        while due <= rendered {
+            e.midi_in_from(0, 0xF8, 0, 0);
+            e.midi_in_from(1, 0xF8, 0, 0);
+            due += gap;
+        }
+    }
+    assert!(
+        (e.clock().tempo() - 100.0).abs() <= 0.5,
+        "{}",
+        e.clock().tempo()
+    );
+    // Off: the master is ignored.
+    e.set_midi_clock(-1);
+    e.midi_in_from(1, 0xFA, 0, 0);
+    assert!(!e.clock().playing());
+    // A chosen input that is not the IAC bus: the IAC bus no longer counts.
+    e.set_midi_clock(0);
+    e.midi_in_from(1, 0xFA, 0, 0);
+    assert!(!e.clock().playing());
+    e.midi_in_from(0, 0xFA, 0, 0);
+    assert!(e.clock().playing());
+}

@@ -338,6 +338,13 @@ pub extern "C" fn midi_names_set() {
     with_engine(Engine::midi_names_set);
 }
 
+/// Who masters the transport and tempo: −2 the input that looks like Live's,
+/// −1 none, else that input's place in the names (#795).
+#[unsafe(no_mangle)]
+pub extern "C" fn midi_clock_source(code: i32) {
+    with_engine(|e| e.set_midi_clock(code));
+}
+
 /// The synth MIDI input plays: the one selected in the view (#10).
 #[unsafe(no_mangle)]
 pub extern "C" fn midi_target(synth: u32) {

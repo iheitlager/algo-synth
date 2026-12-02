@@ -924,6 +924,12 @@ impl Engine {
         let target = self.midi_in.target;
         let push = self.midi_in.is_push(source);
         match midi::decode(status, d1, d2) {
+            Some(
+                e @ (midi::Event::Clock
+                | midi::Event::Start
+                | midi::Event::Continue
+                | midi::Event::Stop),
+            ) => self.midi_transport(e, source),
             // A Push's encoder touch (#792) is a low note that plays nothing.
             Some(
                 midi::Event::NoteOn {
@@ -958,6 +964,42 @@ impl Engine {
             }
             _ => {}
         }
+    }
+
+    /// The master's clock and transport (#795), from its input only: pulses
+    /// give the tempo, Start plays (or pauses, when playing), Continue plays
+    /// on, Stop stops and goes back to the top. The song's own `tempo` text is
+    /// left alone.
+    fn midi_transport(&mut self, event: midi::Event, source: u8) {
+        if !self.midi_in.is_master(source) {
+            return;
+        }
+        match event {
+            midi::Event::Clock => {
+                let now = self.midi_in.rendered;
+                let sr = f64::from(self.sample_rate);
+                if let Some(bpm) = self.midi_in.follower.pulse(now, sr) {
+                    let bpm = (bpm * 10.0).round() / 10.0;
+                    if (bpm - self.clock.tempo()).abs() >= 0.1 {
+                        self.clock.set_tempo(bpm);
+                    }
+                }
+            }
+            midi::Event::Start if self.clock.playing() => self.song_pause(),
+            midi::Event::Start | midi::Event::Continue => {
+                self.midi_in.follower.reset();
+                self.song_play();
+            }
+            midi::Event::Stop => self.song_stop(),
+            _ => {}
+        }
+    }
+
+    /// Who masters the transport and tempo: −2 the input that looks like
+    /// Live's, −1 none, else that input (#795).
+    pub fn set_midi_clock(&mut self, code: i32) {
+        self.midi_in.clock = midi::ClockSource::from_code(code);
+        self.midi_in.follower.reset();
     }
 
     /// The synth the pads play: the target if it is a kit, else the kit of
@@ -1057,6 +1099,7 @@ impl Engine {
     /// Read the names written: which inputs are a Push.
     pub fn midi_names_set(&mut self) {
         self.midi_in.pushes = midi::push_mask(&self.midi_in.names);
+        self.midi_in.auto = midi::auto_clock(&self.midi_in.names);
     }
 
     /// What knob `knob` turns on `synth`, and through which range: a Modular
@@ -4322,6 +4365,7 @@ impl Engine {
     /// sample.
     pub fn render(&mut self, frames: usize) {
         let n = frames.min(BLOCK);
+        self.midi_in.rendered += n as u64;
         self.run_automation();
         self.run_mods(n);
         self.out.fill(0.0);
