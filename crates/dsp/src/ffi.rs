@@ -314,11 +314,28 @@ pub extern "C" fn note_on(synth: u32, note: u32, velocity: f32) {
 }
 
 /// One MIDI message from a controller, as Web MIDI delivered it (#10);
-/// the engine reads it (`Engine::midi_in`).
+/// the engine reads it (`Engine::midi_in_from`); `source` is the input's
+/// place in the list of names given to `midi_names_buf` (#792).
 #[unsafe(no_mangle)]
-pub extern "C" fn midi_in(status: u32, d1: u32, d2: u32) {
+pub extern "C" fn midi_in(source: u32, status: u32, d1: u32, d2: u32) {
     let byte = |b: u32| u8::try_from(b).unwrap_or(0xFF);
-    with_engine(|e| e.midi_in(byte(status), byte(d1), byte(d2)));
+    with_engine(|e| e.midi_in_from(byte(source), byte(status), byte(d1), byte(d2)));
+}
+
+/// Size the buffer for the connected MIDI inputs' names (ASCII, joined) and
+/// return its address; null if too long (#792).
+#[unsafe(no_mangle)]
+pub extern "C" fn midi_names_buf(len: u32) -> *mut u8 {
+    query(std::ptr::null_mut(), |e| {
+        e.midi_names_buffer(len as usize)
+            .map_or(std::ptr::null_mut(), |b| b.as_mut_ptr())
+    })
+}
+
+/// Read the names written: a Push's CC 71–78 are relative encoders.
+#[unsafe(no_mangle)]
+pub extern "C" fn midi_names_set() {
+    with_engine(Engine::midi_names_set);
 }
 
 /// The synth MIDI input plays: the one selected in the view (#10).
@@ -2986,7 +3003,7 @@ mod tests {
         sweep!(reset, param_value(_, _));
         sweep!(reset, mono_preset(_, _));
         sweep!(reset, note_on(_, _, _));
-        sweep!(reset, midi_in(_, _, _));
+        sweep!(reset, midi_in(_, _, _, _));
         sweep!(reset, midi_target(_));
         sweep!(reset, note_off(_, _));
         sweep!(reset, engine_clear());

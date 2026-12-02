@@ -56,7 +56,16 @@ class EngineProcessor extends AudioWorkletProcessor {
         case 'on': w.note_on(data.s, data.n, data.v); break
         case 'off': w.note_off(data.s, data.n); break
         // A controller's message as it came, and the synth its keys play (#10).
-        case 'midiIn': w.midi_in(data.b[0], data.b[1], data.b[2]); break
+        case 'midiIn': w.midi_in(data.i, data.b[0], data.b[1], data.b[2]); break
+        case 'midiNames': {
+          const bytes = new TextEncoder().encode(data.names)
+          const ptr = w.midi_names_buf(bytes.length)
+          if (ptr) {
+            new Uint8Array(w.memory.buffer, ptr, bytes.length).set(bytes)
+            w.midi_names_set()
+          }
+          break
+        }
         case 'midiTarget': w.midi_target(data.s); break
         case 'panic': w.all_off(); break
         case 'foldHold': this.foldHeld = !!data.on; break

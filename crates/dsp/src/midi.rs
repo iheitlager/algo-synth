@@ -53,6 +53,41 @@ pub const FORWARD: u8 = 116;
 pub const STOP: u8 = 117;
 pub const PLAY: u8 = 118;
 
+/// The Ableton Push 1 (#792), in User mode: its eight encoders send CC 71–78
+/// as relative steps, 1..=63 up and 65..=127 down (127 is −1); Play is CC 85;
+/// touching an encoder sends a note 0..=8 on channel 1, which plays nothing.
+pub const PUSH_FIRST_ENCODER: u8 = 71;
+pub const PUSH_PLAY: u8 = 85;
+pub const PUSH_TOUCH_MAX: u8 = 8;
+
+/// Whether an input's name is a Push's.
+pub fn is_push(name: &[u8]) -> bool {
+    name.windows(4).any(|w| w.eq_ignore_ascii_case(b"push"))
+}
+
+/// A message that came from no known input: never a Push's.
+pub const NO_SOURCE: u8 = u8::MAX;
+
+/// The inputs named in `names` (one a line, in the order the browser numbers
+/// them) that are a Push, as a bit each; up to 32 inputs.
+pub fn push_mask(names: &[u8]) -> u32 {
+    names
+        .split(|&b| b == b'\n')
+        .take(32)
+        .enumerate()
+        .filter(|(_, n)| is_push(n))
+        .fold(0, |m, (i, _)| m | 1 << i)
+}
+
+/// A relative encoder's step: 1..=63 up, 65..=127 down by `128 − value`; 0 and 64 none.
+pub fn relative(value: u8) -> i32 {
+    match value {
+        1..=63 => i32::from(value),
+        65..=127 => i32::from(value) - 128,
+        _ => 0,
+    }
+}
+
 /// What knobs 1–8 set on a synth of `model`; `None` for a Modular synth
 /// (its knobs are its code's) and the pad sampler (nothing to turn yet).
 /// The voices with a filter follow the sound controllers: 70 drive,
@@ -251,6 +286,11 @@ pub struct MidiIn {
     /// Keys, then pads (the drum channel).
     held: [Option<u8>; 256],
     pub knobs: [Option<f32>; KNOBS],
+    /// Which inputs are a Push (#792), a bit each: their CC 71–78 are
+    /// relative encoders.
+    pub pushes: u32,
+    /// The connected inputs' names, as the browser last gave them.
+    pub names: Vec<u8>,
 }
 
 impl Default for MidiIn {
@@ -259,11 +299,18 @@ impl Default for MidiIn {
             target: 0,
             held: [None; 256],
             knobs: [None; KNOBS],
+            pushes: 0,
+            names: Vec::new(),
         }
     }
 }
 
 impl MidiIn {
+    /// Whether input `source` is a Push.
+    pub fn is_push(&self, source: u8) -> bool {
+        source < 32 && self.pushes >> source & 1 == 1
+    }
+
     fn slot(drum: bool, note: u8) -> usize {
         usize::from(drum) * 128 + usize::from(note & 0x7F)
     }
@@ -341,6 +388,53 @@ mod tests {
                 value: 127
             })
         );
+    }
+
+    /// Messages as the Ableton Push 1 sent them in User mode (#792).
+    #[test]
+    fn the_push_messages_decode_and_steps_read_both_ways() {
+        // Encoder 8 and the master: relative, 1..3 up, 127 and 126 down.
+        assert_eq!(relative(1), 1);
+        assert_eq!(relative(3), 3);
+        assert_eq!(relative(127), -1);
+        assert_eq!(relative(126), -2);
+        assert_eq!((relative(0), relative(64)), (0, 0));
+        // A touch is a note-on of 127 then of 0, on channel 1.
+        assert_eq!(
+            decode(0x90, 7, 127),
+            Some(Event::NoteOn {
+                channel: 0,
+                note: 7,
+                velocity: 1.0
+            })
+        );
+        assert_eq!(
+            decode(0x90, 7, 0),
+            Some(Event::NoteOff {
+                channel: 0,
+                note: 7
+            })
+        );
+        assert_eq!(
+            decode(0xB0, 79, 126),
+            Some(Event::Control {
+                channel: 0,
+                number: 79,
+                value: 126
+            })
+        );
+        assert!(is_push(b"Ableton Push User Port"));
+        assert!(!is_push(b"MPK mini Plus Port 1"));
+        // The browser numbers the inputs in the order it names them.
+        assert_eq!(
+            push_mask(b"MPK mini Plus Port 1\nAbleton Push User Port"),
+            0b10
+        );
+        assert_eq!(push_mask(b"Ableton Push User Port"), 0b1);
+        assert_eq!(push_mask(b""), 0);
+        let mut m = MidiIn::default();
+        m.pushes = 0b10;
+        assert!(m.is_push(1) && !m.is_push(0) && !m.is_push(NO_SOURCE));
     }
 
     #[test]

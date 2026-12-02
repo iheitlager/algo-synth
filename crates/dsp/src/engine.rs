@@ -915,8 +915,22 @@ impl Engine {
     /// `ModWheel`, the knobs eight of its parameters, the transport buttons
     /// the song. Other messages are ignored for now.
     pub fn midi_in(&mut self, status: u8, d1: u8, d2: u8) {
+        self.midi_in_from(midi::NO_SOURCE, status, d1, d2);
+    }
+
+    /// The same, from input `source` of the browser's list of them (#792),
+    /// so a Push's encoders read as relative and an MPK's beside it do not.
+    pub fn midi_in_from(&mut self, source: u8, status: u8, d1: u8, d2: u8) {
         let target = self.midi_in.target;
+        let push = self.midi_in.is_push(source);
         match midi::decode(status, d1, d2) {
+            // A Push's encoder touch (#792) is a low note that plays nothing.
+            Some(
+                midi::Event::NoteOn {
+                    channel: 0, note, ..
+                }
+                | midi::Event::NoteOff { channel: 0, note },
+            ) if push && note <= midi::PUSH_TOUCH_MAX => {}
             Some(midi::Event::NoteOn {
                 channel,
                 note,
@@ -939,7 +953,9 @@ impl Engine {
                 value,
                 ..
             }) => self.set_param(target, Param::ModWheel, f32::from(value) / 127.0),
-            Some(midi::Event::Control { number, value, .. }) => self.midi_control(number, value),
+            Some(midi::Event::Control { number, value, .. }) => {
+                self.midi_control(number, value, push)
+            }
             _ => {}
         }
     }
@@ -963,7 +979,7 @@ impl Engine {
     }
 
     /// A controller: a transport button on press, or a knob.
-    fn midi_control(&mut self, number: u8, value: u8) {
+    fn midi_control(&mut self, number: u8, value: u8, push: bool) {
         let next = self.clock.step().map_or(0, |s| s + 1);
         let bar = next / STEPS_PER_BAR;
         match number {
@@ -971,6 +987,13 @@ impl Engine {
             midi::FORWARD if value > 0 => self.song_seek_bar(bar + 1),
             midi::STOP if value > 0 => self.song_stop(),
             midi::PLAY if value > 0 => self.song_play(),
+            midi::PUSH_PLAY if push && value > 0 => self.song_play(),
+            _ if push
+                && (midi::PUSH_FIRST_ENCODER..midi::PUSH_FIRST_ENCODER + 8).contains(&number) =>
+            {
+                let knob = usize::from(number - midi::PUSH_FIRST_ENCODER);
+                self.midi_knob_by(knob, midi::relative(value));
+            }
             _ => {
                 let knob = usize::from(number.wrapping_sub(midi::FIRST_KNOB));
                 if knob < midi::KNOBS {
@@ -1002,6 +1025,38 @@ impl Engine {
             self.edit_param(synth, param, span.value(now));
             self.touch(synth);
         }
+    }
+
+    /// A relative encoder turned `clicks` (#792): its parameter moves from
+    /// where it is, a switch by one step a click, so nothing jumps.
+    fn midi_knob_by(&mut self, knob: usize, clicks: i32) {
+        let synth = self.midi_in.target;
+        let Some((param, span)) = self.knob_param(synth, knob) else {
+            return;
+        };
+        let current = self.param_value(synth, param);
+        let pos = if span.step > 0.0 {
+            span.pos(current + clicks.signum() as f32 * span.step)
+        } else {
+            span.pos(current) + clicks as f32 / 127.0
+        };
+        self.edit_param(synth, param, span.value(pos.clamp(0.0, 1.0)));
+        self.touch(synth);
+    }
+
+    /// Size the buffer for the connected inputs' names and return it for writing.
+    pub fn midi_names_buffer(&mut self, len: usize) -> Option<&mut [u8]> {
+        if len > 1024 {
+            return None;
+        }
+        self.midi_in.names.clear();
+        self.midi_in.names.resize(len, 0);
+        Some(&mut self.midi_in.names)
+    }
+
+    /// Read the names written: which inputs are a Push.
+    pub fn midi_names_set(&mut self) {
+        self.midi_in.pushes = midi::push_mask(&self.midi_in.names);
     }
 
     /// What knob `knob` turns on `synth`, and through which range: a Modular

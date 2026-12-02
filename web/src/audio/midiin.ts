@@ -14,12 +14,15 @@ export const midi = reactive({
   error: '',
 })
 
-export type MidiInMsg = { t: 'midiIn'; b: [number, number, number] }
+export type MidiInMsg =
+  | { t: 'midiIn'; i: number; b: [number, number, number] }
+  // The connected inputs' names, joined: the engine knows a Push by it (#792).
+  | { t: 'midiNames'; names: string }
 
-/** The engine message for one MIDI message: its first three bytes as they came. */
-export function forward(data: ArrayLike<number> | null): MidiInMsg | null {
+/** The engine message for one MIDI message: its first three bytes as they came, and the input's place in the names sent (#792). */
+export function forward(data: ArrayLike<number> | null, input = 0): MidiInMsg | null {
   if (!data || data.length === 0) return null
-  return { t: 'midiIn', b: [data[0], data[1] ?? 0, data[2] ?? 0] }
+  return { t: 'midiIn', i: input, b: [data[0], data[1] ?? 0, data[2] ?? 0] }
 }
 
 let blink: ReturnType<typeof setTimeout> | undefined
@@ -30,9 +33,10 @@ export function listen(access: MIDIAccess, post: (msg: MidiInMsg) => void): void
     const names: string[] = []
     access.inputs.forEach((input) => {
       if (input.state !== 'connected') return
+      const at = names.length
       names.push(input.name ?? 'MIDI input')
       input.onmidimessage = (e) => {
-        const msg = forward(e.data)
+        const msg = forward(e.data, at)
         if (!msg) return
         post(msg)
         midi.active = true
@@ -41,6 +45,7 @@ export function listen(access: MIDIAccess, post: (msg: MidiInMsg) => void): void
       }
     })
     midi.inputs = names
+    post({ t: 'midiNames', names: names.join('\n') })
   }
   access.onstatechange = attach
   attach()

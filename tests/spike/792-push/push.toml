@@ -1,0 +1,28 @@
+# The Ableton Push 1, User mode, as captured with the #420 tool on 2026-12-02
+# (#792), port "Ableton Push User Port". Channels count from 1. Entries marked
+# "not captured" are from Ableton's published map and unverified.
+
+[pads]
+channel = 1
+note_on = "90 note velocity: velocity follows how hard the pad is hit (11-74 seen)"
+note_off = "80 note 00: a real note-off"
+notes = "36-99 in the default layout; 70, 71, 78, 80 seen on this unit"
+# Notes 86 and 95 sent only a note-on of 127 and a note-off: they are buttons
+# or touch-strip contacts, not pads.
+
+[encoders]
+channel = 1
+ccs_seen = [78, 79]            # encoder 8 and the master encoder
+ccs_expected = "71-78 encoders 1-8, 79 master (not captured: 71-77)"
+mode = "relative, two's complement: 1, 2, 3 clockwise, 127, 126 counter-clockwise (127 = -1); up to 3 per message seen turned fast"
+
+[encoder_touch]
+channel = 1
+message = "90 note 7F on touch, 90 note 00 on release (not 80)"
+notes_seen = [6, 7, 8]         # 0-7 are encoders 1-8, 8 the master encoder
+
+[buttons]
+channel = 1
+message = "B0 cc 7F on press, B0 cc 00 on release"
+ccs_seen = [20, 21, 22, 23, 24, 25, 114, 115]
+play = "CC 85 (not captured)"

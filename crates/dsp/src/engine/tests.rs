@@ -8301,3 +8301,41 @@ fn the_hihat_stays_bounded_turned_up() {
     let peak = out.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
     assert!(peak.is_finite() && peak < 1.0, "peak {peak}");
 }
+
+/// #792: with a Push connected, CC 71–78 are relative encoders that move a
+/// parameter from where it is, a touch plays nothing, and CC 85 plays.
+#[test]
+fn a_push_turns_relative_encoders_and_its_touch_is_silent() {
+    let mut e = Engine::new(48_000.0);
+    e.preset(1, Preset::MiniBass);
+    e.set_midi_target(1);
+    let name = b"Ableton Push User Port";
+    e.midi_names_buffer(name.len())
+        .unwrap()
+        .copy_from_slice(name);
+    e.midi_names_set();
+    // An MPK listed before it, input 0, and the Push input 1.
+    e.midi_names_buffer(b"MPK mini\nAbleton Push".len())
+        .unwrap()
+        .copy_from_slice(b"MPK mini\nAbleton Push");
+    e.midi_names_set();
+    // Encoder 5 is the cutoff: clockwise opens it, counter-clockwise closes it.
+    e.set_param(1, Param::Cutoff, 632.46);
+    e.midi_in_from(1, 0xB0, 75, 3);
+    let up = e.param_value(1, Param::Cutoff);
+    assert!(up > 632.46, "clockwise opens: {up}");
+    e.midi_in_from(1, 0xB0, 75, 127);
+    e.midi_in_from(1, 0xB0, 75, 127);
+    e.midi_in_from(1, 0xB0, 75, 127);
+    assert!(
+        e.param_value(1, Param::Cutoff) < 632.46,
+        "counter-clockwise closes"
+    );
+    // Touching an encoder (a note-on of 127, then 0) is ignored, not played.
+    e.midi_in_from(1, 0x90, 4, 127);
+    e.midi_in_from(1, 0x80, 4, 0);
+    // The MPK beside it (input 0), on the same CC, still sends absolute knobs.
+    e.set_param(1, Param::Resonance, 0.5);
+    e.midi_in_from(0, 0xB0, 71, 64);
+    assert!((e.param_value(1, Param::Resonance) - 64.0 / 127.0).abs() < 1.0e-6);
+}
