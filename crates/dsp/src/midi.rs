@@ -432,8 +432,10 @@ mod tests {
         );
         assert_eq!(push_mask(b"Ableton Push User Port"), 0b1);
         assert_eq!(push_mask(b""), 0);
-        let mut m = MidiIn::default();
-        m.pushes = 0b10;
+        let m = MidiIn {
+            pushes: 0b10,
+            ..MidiIn::default()
+        };
         assert!(m.is_push(1) && !m.is_push(0) && !m.is_push(NO_SOURCE));
     }
 
