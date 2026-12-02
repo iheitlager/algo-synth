@@ -65,6 +65,20 @@ pub fn is_push(name: &[u8]) -> bool {
     name.windows(4).any(|w| w.eq_ignore_ascii_case(b"push"))
 }
 
+/// A message that came from no known input: never a Push's.
+pub const NO_SOURCE: u8 = u8::MAX;
+
+/// The inputs named in `names` (one a line, in the order the browser numbers
+/// them) that are a Push, as a bit each; up to 32 inputs.
+pub fn push_mask(names: &[u8]) -> u32 {
+    names
+        .split(|&b| b == b'\n')
+        .take(32)
+        .enumerate()
+        .filter(|(_, n)| is_push(n))
+        .fold(0, |m, (i, _)| m | 1 << i)
+}
+
 /// A relative encoder's step: 1..=63 up, 65..=127 down by `128 − value`; 0 and 64 none.
 pub fn relative(value: u8) -> i32 {
     match value {
@@ -272,8 +286,9 @@ pub struct MidiIn {
     /// Keys, then pads (the drum channel).
     held: [Option<u8>; 256],
     pub knobs: [Option<f32>; KNOBS],
-    /// A Push is connected (#792): CC 71–78 are relative encoders.
-    pub push: bool,
+    /// Which inputs are a Push (#792), a bit each: their CC 71–78 are
+    /// relative encoders.
+    pub pushes: u32,
     /// The connected inputs' names, as the browser last gave them.
     pub names: Vec<u8>,
 }
@@ -284,13 +299,18 @@ impl Default for MidiIn {
             target: 0,
             held: [None; 256],
             knobs: [None; KNOBS],
-            push: false,
+            pushes: 0,
             names: Vec::new(),
         }
     }
 }
 
 impl MidiIn {
+    /// Whether input `source` is a Push.
+    pub fn is_push(&self, source: u8) -> bool {
+        source < 32 && self.pushes >> source & 1 == 1
+    }
+
     fn slot(drum: bool, note: u8) -> usize {
         usize::from(drum) * 128 + usize::from(note & 0x7F)
     }
@@ -405,6 +425,16 @@ mod tests {
         );
         assert!(is_push(b"Ableton Push User Port"));
         assert!(!is_push(b"MPK mini Plus Port 1"));
+        // The browser numbers the inputs in the order it names them.
+        assert_eq!(
+            push_mask(b"MPK mini Plus Port 1\nAbleton Push User Port"),
+            0b10
+        );
+        assert_eq!(push_mask(b"Ableton Push User Port"), 0b1);
+        assert_eq!(push_mask(b""), 0);
+        let mut m = MidiIn::default();
+        m.pushes = 0b10;
+        assert!(m.is_push(1) && !m.is_push(0) && !m.is_push(NO_SOURCE));
     }
 
     #[test]

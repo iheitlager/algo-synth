@@ -915,7 +915,14 @@ impl Engine {
     /// `ModWheel`, the knobs eight of its parameters, the transport buttons
     /// the song. Other messages are ignored for now.
     pub fn midi_in(&mut self, status: u8, d1: u8, d2: u8) {
+        self.midi_in_from(midi::NO_SOURCE, status, d1, d2);
+    }
+
+    /// The same, from input `source` of the browser's list of them (#792),
+    /// so a Push's encoders read as relative and an MPK's beside it do not.
+    pub fn midi_in_from(&mut self, source: u8, status: u8, d1: u8, d2: u8) {
         let target = self.midi_in.target;
+        let push = self.midi_in.is_push(source);
         match midi::decode(status, d1, d2) {
             // A Push's encoder touch (#792) is a low note that plays nothing.
             Some(
@@ -923,7 +930,7 @@ impl Engine {
                     channel: 0, note, ..
                 }
                 | midi::Event::NoteOff { channel: 0, note },
-            ) if self.midi_in.push && note <= midi::PUSH_TOUCH_MAX => {}
+            ) if push && note <= midi::PUSH_TOUCH_MAX => {}
             Some(midi::Event::NoteOn {
                 channel,
                 note,
@@ -946,7 +953,9 @@ impl Engine {
                 value,
                 ..
             }) => self.set_param(target, Param::ModWheel, f32::from(value) / 127.0),
-            Some(midi::Event::Control { number, value, .. }) => self.midi_control(number, value),
+            Some(midi::Event::Control { number, value, .. }) => {
+                self.midi_control(number, value, push)
+            }
             _ => {}
         }
     }
@@ -970,7 +979,7 @@ impl Engine {
     }
 
     /// A controller: a transport button on press, or a knob.
-    fn midi_control(&mut self, number: u8, value: u8) {
+    fn midi_control(&mut self, number: u8, value: u8, push: bool) {
         let next = self.clock.step().map_or(0, |s| s + 1);
         let bar = next / STEPS_PER_BAR;
         match number {
@@ -978,8 +987,8 @@ impl Engine {
             midi::FORWARD if value > 0 => self.song_seek_bar(bar + 1),
             midi::STOP if value > 0 => self.song_stop(),
             midi::PLAY if value > 0 => self.song_play(),
-            midi::PUSH_PLAY if self.midi_in.push && value > 0 => self.song_play(),
-            _ if self.midi_in.push
+            midi::PUSH_PLAY if push && value > 0 => self.song_play(),
+            _ if push
                 && (midi::PUSH_FIRST_ENCODER..midi::PUSH_FIRST_ENCODER + 8).contains(&number) =>
             {
                 let knob = usize::from(number - midi::PUSH_FIRST_ENCODER);
@@ -1045,9 +1054,9 @@ impl Engine {
         Some(&mut self.midi_in.names)
     }
 
-    /// Read the names written: whether one is a Push's.
+    /// Read the names written: which inputs are a Push.
     pub fn midi_names_set(&mut self) {
-        self.midi_in.push = midi::is_push(&self.midi_in.names);
+        self.midi_in.pushes = midi::push_mask(&self.midi_in.names);
     }
 
     /// What knob `knob` turns on `synth`, and through which range: a Modular
