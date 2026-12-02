@@ -3189,9 +3189,9 @@ mod tests {
             let mut trivial = |chain: bool| {
                 let mut q = Program::default();
                 q.nodes[0] = Ugen::Freq;
-                for i in 1..len {
+                for (i, node) in q.nodes.iter_mut().enumerate().take(len).skip(1) {
                     let a = if chain { (i - 1) as u16 } else { 0 };
-                    q.nodes[i] = Ugen::Bin(Op::Add, a, 0);
+                    *node = Ugen::Bin(Op::Add, a, 0);
                 }
                 q.len = len as u16;
                 q.counts = Counts::default();

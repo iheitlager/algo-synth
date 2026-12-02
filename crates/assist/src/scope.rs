@@ -205,6 +205,29 @@ arrange a
         }
     }
 
+    /// What sits beside the track, on the master, a group or another track's
+    /// auto, is held too, and named.
+    #[test]
+    fn the_master_a_group_and_other_autos_are_held() {
+        let song = with(
+            "scene a 4:",
+            "group 1 band: Level 0.9\nmaster: MasterGain 0.8\nauto duck = kit.Level ramp 0.5 1 /4\nscene a 4:",
+        );
+        Song::parse(&song).expect("the song with a group, master and auto parses");
+        for (after, named) in [
+            (song.replace("MasterGain 0.8", "MasterGain 0.5"), "master"),
+            (
+                song.replace("Level 0.9\nmaster", "Level 0.4\nmaster"),
+                "group 1",
+            ),
+            (song.replace("ramp 0.5 1", "ramp 0.2 1"), "auto duck"),
+        ] {
+            Song::parse(&after).expect("the changed song parses");
+            let err = check(&song, &after, "bass").expect_err(&after);
+            assert!(err.contains(named), "{named}: {err}");
+        }
+    }
+
     #[test]
     fn no_such_track_holds_nothing() {
         let after = with("tempo 120", "tempo 124");
