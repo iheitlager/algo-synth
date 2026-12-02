@@ -66,6 +66,7 @@ class EngineProcessor extends AudioWorkletProcessor {
           }
           break
         }
+        case 'midiClock': w.midi_clock_source(data.v); break
         case 'midiTarget': w.midi_target(data.s); break
         case 'panic': w.all_off(); break
         case 'foldHold': this.foldHeld = !!data.on; break

@@ -9,7 +9,7 @@ import { bounce, cancelExport, exportWav, FORMATS } from '../audio/bounce'
 import { assistant } from '../audio/assistlink'
 import { details, page } from '../audio/buildinfo'
 import { Param } from '../audio/params'
-import { midi } from '../audio/midiin'
+import { midi, setClock } from '../audio/midiin'
 
 // The performance counter: worklet time per block against the budget
 // (plan.md "Performance budget"; tools/bench.mjs uses the same figure).
@@ -171,6 +171,12 @@ const scene = computed(() => (song.entry >= 0 ? song.scenes[song.arrange[song.en
     <!-- A controller connected (#10): its keys play the selected synth; the light blinks on input. -->
     <span v-if="midi.inputs.length" class="field midi" :class="{ on: midi.active }" :title="`MIDI in: ${midi.inputs.join(', ')} → the selected synth`">MIDI</span>
     <span v-else-if="midi.error" class="field muted" :title="midi.error">no MIDI</span>
+    <!-- Who masters the transport and tempo (#795): Live's clock and Start/Stop play and time the song. -->
+    <select v-if="midi.inputs.length" class="field" title="Follow this input's MIDI clock, Start and Stop (Live)" :value="midi.clock" @change="setClock(($event.target as HTMLSelectElement).value)">
+      <option value="auto">Clock: auto (Live)</option>
+      <option value="off">Clock: off</option>
+      <option v-for="n in midi.inputs" :key="n" :value="n">Clock: {{ n }}</option>
+    </select>
     <label class="field gain">Master <input type="range" min="0" max="1" step="0.01" :value="gain()" @input="sendGain" /></label>
     <canvas ref="scope" class="scope" width="360" height="40" />
     <span

@@ -4,7 +4,7 @@
 //! `None`, without allocating or panicking (ADR-0002).
 //!
 //! Web MIDI delivers whole messages, so there is no running status here.
-//! System messages (SysEx, clock, transport) are not read yet.
+//! SysEx and the other system messages are not read; clock and transport are (#795).
 //!
 //! One map serves every controller (#422): knobs on CC 70–77, the MIDI sound
 //! controllers (cutoff on 74, resonance on 71, the envelope on 72, 73 and
@@ -24,17 +24,43 @@ pub enum Event {
         velocity: f32,
     },
     /// A key released: a note-off, or a note-on of velocity 0.
-    NoteOff { channel: u8, note: u8 },
+    NoteOff {
+        channel: u8,
+        note: u8,
+    },
     /// The pitch wheel, −1..=1 from all 14 bits, 0 at rest.
-    Bend { channel: u8, value: f32 },
+    Bend {
+        channel: u8,
+        value: f32,
+    },
     /// A controller, 0..=127.
-    Control { channel: u8, number: u8, value: u8 },
+    Control {
+        channel: u8,
+        number: u8,
+        value: u8,
+    },
     /// Pressure on one key (poly aftertouch), 0..=127.
-    KeyPressure { channel: u8, note: u8, value: u8 },
+    KeyPressure {
+        channel: u8,
+        note: u8,
+        value: u8,
+    },
     /// Pressure on the whole keyboard (channel aftertouch), 0..=127.
-    Pressure { channel: u8, value: u8 },
+    Pressure {
+        channel: u8,
+        value: u8,
+    },
     /// A program change, 0..=127.
-    Program { channel: u8, number: u8 },
+    Program {
+        channel: u8,
+        number: u8,
+    },
+    /// The master's clock (#795): 24 a quarter note.
+    Clock,
+    /// Start, Continue and Stop of a master's transport (#795).
+    Start,
+    Continue,
+    Stop,
 }
 
 /// The mod wheel's controller number.
@@ -77,6 +103,84 @@ pub fn push_mask(names: &[u8]) -> u32 {
         .enumerate()
         .filter(|(_, n)| is_push(n))
         .fold(0, |m, (i, _)| m | 1 << i)
+}
+
+/// Which input is the master of the transport and tempo (#795).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockSource {
+    /// The first input that looks like Live's virtual port (`auto_clock`).
+    Auto,
+    Off,
+    Input(u8),
+}
+
+impl ClockSource {
+    /// From the browser's choice: −2 auto, −1 off, else the input.
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            -2 => Self::Auto,
+            0..=254 => Self::Input(code as u8),
+            _ => Self::Off,
+        }
+    }
+}
+
+/// The first input named like a virtual port Live sends to: an IAC Driver
+/// bus, or a Live port that is not the Push's.
+pub fn auto_clock(names: &[u8]) -> Option<u8> {
+    let has = |n: &[u8], w: &[u8]| n.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w));
+    names
+        .split(|&b| b == b'\n')
+        .take(32)
+        .position(|n| has(n, b"iac") || (has(n, b"live") && !has(n, b"push")))
+        .map(|i| i as u8)
+}
+
+/// Clock pulses per quarter note, and the pulses a tempo is measured over
+/// (two beats: a block's jitter shrinks by the span).
+pub const PPQN: usize = 24;
+const WINDOW: usize = 2 * PPQN;
+
+/// Tempo from the master's clock: the frames rendered between the newest
+/// pulse and the one `WINDOW` before it.
+#[derive(Clone, Debug)]
+pub struct Follower {
+    at: [u64; WINDOW + 1],
+    n: usize,
+    last: u64,
+}
+
+impl Default for Follower {
+    fn default() -> Self {
+        Self {
+            at: [0; WINDOW + 1],
+            n: 0,
+            last: 0,
+        }
+    }
+}
+
+impl Follower {
+    pub fn reset(&mut self) {
+        self.n = 0;
+    }
+
+    /// A pulse at frame `now`: the tempo in BPM once a window of them is in.
+    /// A silence of a second starts the window again.
+    pub fn pulse(&mut self, now: u64, sample_rate: f64) -> Option<f32> {
+        if self.n > 0 && now.saturating_sub(self.last) as f64 > sample_rate {
+            self.n = 0;
+        }
+        self.last = now;
+        self.at[self.n % (WINDOW + 1)] = now;
+        self.n += 1;
+        if self.n <= WINDOW {
+            return None;
+        }
+        let oldest = self.at[(self.n - 1 - WINDOW) % (WINDOW + 1)];
+        let span = now.saturating_sub(oldest);
+        (span > 0).then(|| (2.0 * 60.0 * sample_rate / span as f64) as f32)
+    }
 }
 
 /// A relative encoder's step: 1..=63 up, 65..=127 down by `128 − value`; 0 and 64 none.
@@ -237,6 +341,14 @@ pub fn takes_over(last: Option<f32>, now: f32, at: f32) -> bool {
 /// The event in `status`, `d1`, `d2`, or `None` for a system message, a status
 /// that is not one, or a data byte with its top bit set.
 pub fn decode(status: u8, d1: u8, d2: u8) -> Option<Event> {
+    // The realtime messages have no data bytes (#795).
+    match status {
+        0xF8 => return Some(Event::Clock),
+        0xFA => return Some(Event::Start),
+        0xFB => return Some(Event::Continue),
+        0xFC => return Some(Event::Stop),
+        _ => {}
+    }
     if !(0x80..0xF0).contains(&status) || d1 > 0x7F || d2 > 0x7F {
         return None;
     }
@@ -291,6 +403,12 @@ pub struct MidiIn {
     pub pushes: u32,
     /// The connected inputs' names, as the browser last gave them.
     pub names: Vec<u8>,
+    /// The master of the transport and tempo, and the input `Auto` found (#795).
+    pub clock: ClockSource,
+    pub auto: Option<u8>,
+    pub follower: Follower,
+    /// Frames rendered so far: the time a clock pulse is placed at.
+    pub rendered: u64,
 }
 
 impl Default for MidiIn {
@@ -301,11 +419,24 @@ impl Default for MidiIn {
             knobs: [None; KNOBS],
             pushes: 0,
             names: Vec::new(),
+            clock: ClockSource::Auto,
+            auto: None,
+            follower: Follower::default(),
+            rendered: 0,
         }
     }
 }
 
 impl MidiIn {
+    /// Whether input `source` is the master of the transport and tempo.
+    pub fn is_master(&self, source: u8) -> bool {
+        match self.clock {
+            ClockSource::Off => false,
+            ClockSource::Input(i) => i == source,
+            ClockSource::Auto => self.auto == Some(source),
+        }
+    }
+
     /// Whether input `source` is a Push.
     pub fn is_push(&self, source: u8) -> bool {
         source < 32 && self.pushes >> source & 1 == 1
@@ -467,8 +598,9 @@ mod tests {
     fn system_and_broken_messages_are_none() {
         for (s, a, b) in [
             (0xF0, 0x7E, 0x7F),
-            (0xF8, 0, 0),
-            (0xFA, 0, 0),
+            (0xF1, 0, 0),
+            (0xF2, 0, 0),
+            (0xFE, 0, 0),
             (0x40, 1, 2),
             (0x90, 0x80, 1),
             (0x90, 60, 0xFF),
@@ -484,13 +616,62 @@ mod tests {
         for s in 0..=255u8 {
             for d in [0u8, 1, 64, 127, 128, 255] {
                 let e = decode(s, d, d);
+                let realtime = matches!(s, 0xF8 | 0xFA..=0xFC);
                 assert_eq!(
                     e.is_some(),
-                    (0x80..0xF0).contains(&s) && d < 0x80,
+                    realtime || ((0x80..0xF0).contains(&s) && d < 0x80),
                     "{s:02X} {d}"
                 );
             }
         }
+    }
+
+    /// Live's clock and transport (#795): single bytes, no data.
+    #[test]
+    fn the_realtime_messages_decode() {
+        assert_eq!(decode(0xF8, 0, 0), Some(Event::Clock));
+        assert_eq!(decode(0xFA, 0, 0), Some(Event::Start));
+        assert_eq!(decode(0xFB, 0, 0), Some(Event::Continue));
+        assert_eq!(decode(0xFC, 0, 0), Some(Event::Stop));
+    }
+
+    #[test]
+    fn auto_finds_live_s_port_and_not_the_push() {
+        assert_eq!(
+            auto_clock(b"Ableton Push Live Port\nAbleton Push User Port"),
+            None
+        );
+        assert_eq!(
+            auto_clock(b"Ableton Push Live Port\nIAC Driver Bus 1"),
+            Some(1)
+        );
+        assert_eq!(auto_clock(b"MPK mini Plus Port 1\nLive Sync"), Some(1));
+        assert_eq!(ClockSource::from_code(-2), ClockSource::Auto);
+        assert_eq!(ClockSource::from_code(-1), ClockSource::Off);
+        assert_eq!(ClockSource::from_code(3), ClockSource::Input(3));
+    }
+
+    /// The tempo is read off the frames between pulses, a beat's pulses
+    /// jittering by a block either way.
+    #[test]
+    fn the_follower_reads_the_tempo_through_jitter() {
+        let sr = 48_000.0;
+        for bpm in [90.0_f64, 120.0, 140.0] {
+            let mut f = Follower::default();
+            let gap = sr * 60.0 / bpm / PPQN as f64;
+            let mut got = None;
+            for k in 0..200u64 {
+                let jitter = if k % 2 == 0 { 128.0 } else { 0.0 };
+                got = f.pulse((k as f64 * gap + jitter) as u64, sr).or(got);
+            }
+            let got = got.expect("a window of pulses gives a tempo");
+            assert!((f64::from(got) - bpm).abs() < 0.5, "{bpm}: {got}");
+        }
+        // Too few pulses: nothing yet. A silence starts again.
+        let mut f = Follower::default();
+        assert_eq!(f.pulse(0, sr), None);
+        assert_eq!(f.pulse(2000, sr), None);
+        assert_eq!(f.pulse(2000 + 2 * 48_000, sr), None);
     }
 
     #[test]
