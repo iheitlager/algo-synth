@@ -321,6 +321,22 @@ pub extern "C" fn midi_in(status: u32, d1: u32, d2: u32) {
     with_engine(|e| e.midi_in(byte(status), byte(d1), byte(d2)));
 }
 
+/// Size the buffer for the connected MIDI inputs' names (ASCII, joined) and
+/// return its address; null if too long (#792).
+#[unsafe(no_mangle)]
+pub extern "C" fn midi_names_buf(len: u32) -> *mut u8 {
+    query(std::ptr::null_mut(), |e| {
+        e.midi_names_buffer(len as usize)
+            .map_or(std::ptr::null_mut(), |b| b.as_mut_ptr())
+    })
+}
+
+/// Read the names written: a Push among them switches CC 71–78 to relative.
+#[unsafe(no_mangle)]
+pub extern "C" fn midi_names_set() {
+    with_engine(Engine::midi_names_set);
+}
+
 /// The synth MIDI input plays: the one selected in the view (#10).
 #[unsafe(no_mangle)]
 pub extern "C" fn midi_target(synth: u32) {

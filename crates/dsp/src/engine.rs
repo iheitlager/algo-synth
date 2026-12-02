@@ -917,6 +917,13 @@ impl Engine {
     pub fn midi_in(&mut self, status: u8, d1: u8, d2: u8) {
         let target = self.midi_in.target;
         match midi::decode(status, d1, d2) {
+            // A Push's encoder touch (#792) is a low note that plays nothing.
+            Some(
+                midi::Event::NoteOn {
+                    channel: 0, note, ..
+                }
+                | midi::Event::NoteOff { channel: 0, note },
+            ) if self.midi_in.push && note <= midi::PUSH_TOUCH_MAX => {}
             Some(midi::Event::NoteOn {
                 channel,
                 note,
@@ -971,6 +978,13 @@ impl Engine {
             midi::FORWARD if value > 0 => self.song_seek_bar(bar + 1),
             midi::STOP if value > 0 => self.song_stop(),
             midi::PLAY if value > 0 => self.song_play(),
+            midi::PUSH_PLAY if self.midi_in.push && value > 0 => self.song_play(),
+            _ if self.midi_in.push
+                && (midi::PUSH_FIRST_ENCODER..midi::PUSH_FIRST_ENCODER + 8).contains(&number) =>
+            {
+                let knob = usize::from(number - midi::PUSH_FIRST_ENCODER);
+                self.midi_knob_by(knob, midi::relative(value));
+            }
             _ => {
                 let knob = usize::from(number.wrapping_sub(midi::FIRST_KNOB));
                 if knob < midi::KNOBS {
@@ -1002,6 +1016,38 @@ impl Engine {
             self.edit_param(synth, param, span.value(now));
             self.touch(synth);
         }
+    }
+
+    /// A relative encoder turned `clicks` (#792): its parameter moves from
+    /// where it is, a switch by one step a click, so nothing jumps.
+    fn midi_knob_by(&mut self, knob: usize, clicks: i32) {
+        let synth = self.midi_in.target;
+        let Some((param, span)) = self.knob_param(synth, knob) else {
+            return;
+        };
+        let current = self.param_value(synth, param);
+        let pos = if span.step > 0.0 {
+            span.pos(current + clicks.signum() as f32 * span.step)
+        } else {
+            span.pos(current) + clicks as f32 / 127.0
+        };
+        self.edit_param(synth, param, span.value(pos.clamp(0.0, 1.0)));
+        self.touch(synth);
+    }
+
+    /// Size the buffer for the connected inputs' names and return it for writing.
+    pub fn midi_names_buffer(&mut self, len: usize) -> Option<&mut [u8]> {
+        if len > 1024 {
+            return None;
+        }
+        self.midi_in.names.clear();
+        self.midi_in.names.resize(len, 0);
+        Some(&mut self.midi_in.names)
+    }
+
+    /// Read the names written: whether one is a Push's.
+    pub fn midi_names_set(&mut self) {
+        self.midi_in.push = midi::is_push(&self.midi_in.names);
     }
 
     /// What knob `knob` turns on `synth`, and through which range: a Modular

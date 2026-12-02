@@ -26,7 +26,9 @@ describe('listen', () => {
     expect(midi.inputs).toEqual(['MPK mini Plus Port 1', 'MPK mini Plus Port 2'])
     access.inputs.get('0')!.onmidimessage!({ data: new Uint8Array([0xb0, 70, 21]) })
     access.inputs.get('1')!.onmidimessage!({ data: new Uint8Array([0x80, 60, 0]) })
-    expect(post.mock.calls.map((c) => c[0].b)).toEqual([[0xb0, 70, 21], [0x80, 60, 0]])
+    // The names go first, joined, for the engine to know a Push by (#792).
+    expect(post.mock.calls[0][0]).toEqual({ t: 'midiNames', names: 'MPK mini Plus Port 1\nMPK mini Plus Port 2' })
+    expect(post.mock.calls.slice(1).map((c) => c[0].b)).toEqual([[0xb0, 70, 21], [0x80, 60, 0]])
     expect(midi.active).toBe(true)
   })
 

@@ -14,7 +14,10 @@ export const midi = reactive({
   error: '',
 })
 
-export type MidiInMsg = { t: 'midiIn'; b: [number, number, number] }
+export type MidiInMsg =
+  | { t: 'midiIn'; b: [number, number, number] }
+  // The connected inputs' names, joined: the engine knows a Push by it (#792).
+  | { t: 'midiNames'; names: string }
 
 /** The engine message for one MIDI message: its first three bytes as they came. */
 export function forward(data: ArrayLike<number> | null): MidiInMsg | null {
@@ -41,6 +44,7 @@ export function listen(access: MIDIAccess, post: (msg: MidiInMsg) => void): void
       }
     })
     midi.inputs = names
+    post({ t: 'midiNames', names: names.join('\n') })
   }
   access.onstatechange = attach
   attach()
