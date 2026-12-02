@@ -172,12 +172,14 @@ impl Follower {
             self.n = 0;
         }
         self.last = now;
-        self.at[self.n % (WINDOW + 1)] = now;
+        if let Some(slot) = self.at.get_mut(self.n % (WINDOW + 1)) {
+            *slot = now;
+        }
         self.n += 1;
         if self.n <= WINDOW {
             return None;
         }
-        let oldest = self.at[(self.n - 1 - WINDOW) % (WINDOW + 1)];
+        let oldest = *self.at.get((self.n - 1 - WINDOW) % (WINDOW + 1))?;
         let span = now.saturating_sub(oldest);
         (span > 0).then(|| (2.0 * 60.0 * sample_rate / span as f64) as f32)
     }
